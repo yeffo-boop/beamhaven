@@ -7,7 +7,8 @@
 #        account, making password-reset links. It holds the full toolset,
 #        and only runs when we ask it to.
 #
-# Build both on the server with:  docker compose build
+# GitHub builds both after CI passes and the VM downloads them (ADR-048);
+# without IMAGE_REPO in .env, update.sh builds them on the VM instead.
 
 ARG NODE_IMAGE=node:24-alpine
 

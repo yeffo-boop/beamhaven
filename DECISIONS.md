@@ -571,3 +571,22 @@ Statuses: **Proposed** (waiting for Jeff) · **Accepted** · **Superseded**
 **Decision.** `PunchItem` belongs to a project, optionally to a room and a contractor, and can hold photos and PDFs (attachments with `punch_item_id`). Its status moves open → fixed (the contractor says it's done) → signed off (someone in the household checked it), and it can be reopened. We record when it was fixed and signed off, and who signed it off. The items are deleted with their project; a deleted room or contractor only loses the link. The `attachments_one_target_check` constraint now includes `punch_item_id`.
 
 **Consequences.** In Milestone 13 a client role can be allowed to see a project's punch list without new tables.
+
+## ADR-048: GitHub builds the server images; the VM downloads them, and can update itself
+
+**Date:** 2026-11-30. **Status:** accepted.
+
+**Context.** `update.sh` rebuilt both images on the VM every time: several minutes of `npm ci` and `next build`, on the machine that serves the site. Jeff also wanted updates to happen without logging in.
+
+**Decision.**
+
+- After every CI check passes on `main`, a `publish` job builds the `app` and `ops` images with a layer cache and pushes them to GitHub's container registry as `ghcr.io/yeffo-boop/beamhaven-app:<commit>` and `…-ops:<commit>`. The packages are public, like the code; they hold no secrets, because the build needs none.
+- With `IMAGE_REPO` in `.env`, `update.sh` downloads only the layers that changed and tags them as the `beamhaven-app:local` / `beamhaven-ops:local` names Compose already uses, so `docker-compose.yml` and every everyday command stay the same. Without it, `update.sh` builds on the VM as before (`--build` forces that).
+- The VM **pulls**; GitHub never connects to it. A cron job runs `update.sh --auto` every 15 minutes. It only acts when `main` has a new commit **and** its images exist, which means CI passed. Like every update, it takes a backup first.
+- `--auto` holds back any version that adds a database migration until Jeff runs `update.sh` himself, unless `AUTO_UPDATE_MIGRATIONS=yes`. If an automatic update doesn't come up healthy, it switches back to the previous version and skips that commit until a newer one arrives.
+- `update.sh --rollback` switches code and images back to the version before the last update. It doesn't touch the database; undoing a migration means restoring the backup taken before it (`BACKUP_AND_RECOVERY.md`). The images of the current and previous versions are kept on the VM for this; older ones are removed.
+- `tests/server/update-flow.sh` runs the whole flow in CI against a throwaway registry.
+
+**Alternatives.** Watchtower restarts containers when an image changes, but it takes no backup, doesn't run migrations in order, and can't hold back database changes; it is also no longer maintained. GitHub pushing to the VM (SSH from Actions, or a webhook) would mean opening the VM to the internet and storing a key at GitHub.
+
+**Consequences.** An update takes about a minute instead of several. A merged pull request reaches the server within about 25 minutes (CI, then the next cron run), unless it changes the database. The images are built for x86-64 (`amd64`), which the VM must be. Each automatic update also takes a backup, so busy days keep more backups (pruning still keeps one per day).
