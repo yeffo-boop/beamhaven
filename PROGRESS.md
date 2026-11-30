@@ -4,6 +4,26 @@ Newest entries at the top. Each entry records what was done, which files changed
 
 ---
 
+## 2026-11-30: Faster updates, automatic updates and one-command rollback (ADR-048)
+
+### Done
+
+- **GitHub builds the images.** After every CI check passes on `main`, a new `publish` job builds the website and maintenance images (reusing unchanged layers) and stores them on GitHub, named by commit.
+- **`update.sh` downloads them** when `IMAGE_REPO` is in `.env`, instead of rebuilding on the VM. Without it, it builds as before; `--build` forces that.
+- **`update.sh --auto`** for cron, every 15 minutes: updates only when `main` has a new commit whose images exist (CI passed), always backs up first, waits for Jeff when the version changes the database (unless `AUTO_UPDATE_MIGRATIONS=yes`), and undoes a failed update by itself.
+- **`update.sh --rollback`** switches back to the previous version's code and images (the database isn't touched).
+- `backups/update/status.txt` says what it last did. Setup steps are in `DEPLOYMENT.md`, "Faster and automatic updates".
+
+### Tests
+
+`tests/server/update-flow.sh` (new, runs in CI's docker job) covers a manual update from images, `--auto` with nothing new, waiting for images, updating once they exist, `--rollback`, holding back a migration, and automatically undoing an update that doesn't come up healthy. It passed in the cloud workspace against a real Docker stack and a throwaway registry.
+
+### For Jeff to check
+
+The server-side steps in `DEPLOYMENT.md` (make the two packages public, add `IMAGE_REPO` to `.env`, run `update.sh`, then optionally the cron line).
+
+---
+
 ## 2026-11-24: Milestone 12, part 1 (phone install, calendar feed, allowances, punch list), built
 
 ### Done

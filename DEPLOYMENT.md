@@ -224,7 +224,7 @@ Then run the backup every night at 2:00 AM. Run `crontab -e` (choose `nano` if a
 
 ## Updating BeamHaven
 
-Nothing on the VM changes by itself. When a pull request has been merged into `main` and you want the server to have it, run one command.
+Unless you turn on automatic updates (below), nothing on the VM changes by itself. When a pull request has been merged into `main` and you want the server to have it, run one command.
 
 **Where:** the VM, in `/opt/beamhaven` (Terminal on your Mac, connected with `ssh`, or the Proxmox console).
 
@@ -235,22 +235,52 @@ cd /opt/beamhaven
 
 The very first time, `update.sh` doesn't exist on the VM yet, so run `git pull` first, then the command above.
 
-**What it does:** takes a backup, downloads the newest code (`git pull`), rebuilds and restarts (the `migrate` step updates the database tables before the new website starts), and clears out old build images. It takes a few minutes.
+**What it does:** takes a backup, downloads the newest code, gets the new images (downloaded from GitHub if `IMAGE_REPO` is set, otherwise built on the VM) and restarts (the `migrate` step updates the database tables before the new website starts), and clears out old build images. It takes a few minutes.
 
 **Success looks like:** it ends with `Done. BeamHaven is running version <abc1234>.` and `docker compose ps` shows `app`, `db` and `worker` as `healthy`.
 
 **If it fails,** it stops and says why. Nothing is lost: the backup was taken first. Paste the output to Claude.
 
+### Faster and automatic updates (ADR-048)
+
+From 2026-11-30, GitHub builds BeamHaven's two images after CI passes on `main`, and the VM can download them instead of building them. An update then takes about a minute.
+
+**Once, on GitHub (Mac, web browser).** After the first pull request merged with this change, wait for the **CI** run on `main` to finish (Actions tab). Then open github.com › your profile › **Packages**. For each of `beamhaven-app` and `beamhaven-ops`: **Package settings** › **Danger Zone** › **Change visibility** › **Public**. (The code is already public; the images hold no secrets. Private packages would need a GitHub token on the VM.)
+
+**Once, on the VM, in `/opt/beamhaven`.** Check it's an x86-64 machine: `uname -m` should print `x86_64`. Then add these two lines to `.env` (`nano .env`):
+
+```
+IMAGE_REPO=ghcr.io/yeffo-boop/beamhaven
+AUTO_UPDATE_MIGRATIONS=no
+```
+
+Then run `./scripts/server/update.sh` as usual. In step 3 it now says it's getting the new version rather than building. If it says there are no images yet, CI hasn't finished: wait and try again.
+
+**Automatic updates (optional).** Run `crontab -e` and add this line below the backup one:
+
+```
+*/15 * * * * cd /opt/beamhaven && ./scripts/server/update.sh --auto >> backups/update/update.log 2>&1
+```
+
+Every 15 minutes it checks GitHub. When `main` has a new version whose images are ready, it takes a backup and updates. It **waits for you** when the new version changes the database: run `./scripts/server/update.sh` yourself then (the pull request will say so). If an automatic update doesn't come up healthy, it goes back to the version before by itself and leaves that version alone until a newer one arrives.
+
+- What it last did: `cat backups/update/status.txt`
+- Everything it did: `tail -50 backups/update/update.log`
+- To pause it: `crontab -e` and put `#` at the start of the line.
+
+To build on the VM instead (for example if GitHub is down): `./scripts/server/update.sh --build`.
+
 ### If an update goes wrong
 
-The script prints the version you were on before (for example `abc1234`). To go back to it:
+To go back to the version before the last update:
 
 ```
-git checkout abc1234
-docker compose up -d --build --wait
+./scripts/server/update.sh --rollback
 ```
 
-If the update had changed the database (the pull request will say so), also restore the backup it took: see `BACKUP_AND_RECOVERY.md`. When the fix is ready, `git checkout main` and run `update.sh` again.
+It switches the code and images back (it keeps the previous version's images for this) and leaves the database alone. Automatic updates then skip the bad version until a newer one is merged. If the update had changed the database (the pull request will say so), also restore the backup it took: see `BACKUP_AND_RECOVERY.md`. When the fix is merged, run `update.sh` again.
+
+`--rollback` knows the previous version from the first update made with the 2026-11-30 `update.sh` on. Before that, the script printed the version you were on (for example `abc1234`): `git checkout abc1234` then `docker compose up -d --build --wait`, and `git checkout main` once the fix is ready.
 
 ### The background worker
 

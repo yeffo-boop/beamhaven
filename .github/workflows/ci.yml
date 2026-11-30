@@ -122,6 +122,8 @@ jobs:
           echo RESTORE | ./scripts/server/restore.sh backups/before-wipe/beamhaven-db-*.dump backups/before-wipe/beamhaven-uploads-*.tar.gz
           test "$(echo 'SELECT count(*) FROM workspaces;' | q)" = 1
           ./scripts/server/restore-check.sh
+      - name: Updating from published images, automatic updates and rolling back
+        run: ./tests/server/update-flow.sh
       - name: The database port is not published
         # "docker compose port" prints ":0" for an unpublished port, so check the
         # container's actual port bindings instead: none means not reachable.
@@ -129,3 +131,48 @@ jobs:
       - name: Logs (if something failed)
         if: failure()
         run: docker compose logs --tail 100
+
+  publish:
+    # After every check above has passed on main, GitHub builds the two
+    # images and stores them in its container registry (GHCR), named by
+    # commit. The VM downloads them instead of building (ADR-048).
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image names (registry names must be lowercase)
+        id: names
+        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      # Each build reuses unchanged layers from earlier runs (the "gha" cache),
+      # so a change to the code alone doesn't reinstall the dependencies.
+      - name: Website image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: app
+          push: true
+          tags: ${{ steps.names.outputs.repo }}-app:${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,scope=app,mode=max
+      - name: Maintenance image (migrations, worker, admin commands)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ops
+          push: true
+          tags: ${{ steps.names.outputs.repo }}-ops:${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=ops
+          cache-to: type=gha,scope=ops,mode=max
